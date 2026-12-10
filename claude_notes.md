@@ -130,7 +130,18 @@ value over the 0 V baseline.
   needs; nothing reads them back, calibrates, and recomputes lifetime.
 
 ## Testing without hardware
-Run `matlab -batch`. Use the simulated backend (`FLIMIR_default_settings.json`).
+**Automated end-to-end test:** `matlab -batch "cd tests; run_simtest"` (about a
+minute). It drives the real GUI on the simulated backend through startup/Setup,
+Dark, Calibrate, a run, Avg Calibrate and a second run, then checks the files
+against the simulator's truth (dark offsets, relative mixer phases, .bin size,
+lifetimes in 2-3 ns, phasors on the two-state chord). `run_simtest('reflection')`
+exercises the tauBar = 0 path. Data goes under `tempdir`; the `tests/stubs`
+dialog stubs are on the path only during the test. Exits non-zero on failure.
+First run 2026-12-10: all checks passed. The simulator has no reflection
+sample (its reference is a 2.4 ns dye), so the reflection path runs but its
+lifetimes are not checked against a correct answer.
+
+Manual poking: run `matlab -batch`. Use the simulated backend (`FLIMIR_default_settings.json`).
 - Startup calls `uigetfile`, which blocks in batch. Put a stub `uigetfile.m` on the
   path returning `FLIMIR_default_settings.json` and the repo folder.
 - Find the figure with `findall(groot,'Type','figure')`, call callbacks directly
@@ -144,7 +155,12 @@ Run `matlab -batch`. Use the simulated backend (`FLIMIR_default_settings.json`).
   check timestamps before cleaning up strays, they may be real data.
 
 ## Working preferences
-- Commit and push only when asked. Commit messages end with the `Co-Authored-By`
-  line from the session's attribution instructions.
+- Always commit and push finished work straight to `main` (no feature
+  branches). Commit messages end with the `Co-Authored-By` line from the
+  session's attribution instructions.
+- On this machine the repo is at `C:\GitHub\LifetimePhotometry`; git is not on
+  PATH, use GitHub Desktop's bundled
+  `%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd\git.exe`.
+  MATLAB R2026a is at `C:\Program Files\MATLAB\R2026a\bin\matlab.exe`.
 - Git warns about LF -> CRLF on these files; harmless.
 - Keep replies short and say plainly what was and was not verified.
