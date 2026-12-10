@@ -157,6 +157,17 @@ value over the 0 V baseline.
      own folder and pmt at startup.
    - Head sanity checks: offset param 751 = +0.1 V moves ai4 1.41 -> 10.4 V,
      so commands reach the head; HV 0-50% shuttered moves ai4 only ~2 mV.
+   - Removed the old Documents clone from the saved MATLAB path (pathdef in
+     Program Files; backup was taken in the session scratchpad).
+5. **Recalculate calibration** (2026-12-10). Settings > Calibration, button
+   beside the lifetime box (`recalculateCalibration`). Loads the current
+   calibration file, re-runs `calculate_phase_calibration` on its recorded
+   sweep with the panel's sample type/tau (dark offsets, inversion and
+   combine mode from the file), saves `<ts>_recalc_phase_calibration.mat`
+   (fields `recalculatedFrom`, `previousTauBarNs`, ...) and adopts it.
+   Enabled only when the current calibration is a file on disk. Test:
+   every phi_actual shifts by exactly atan(w*3ns)-atan(w*2.4ns), and going
+   back to 2.4 ns reproduces the original bit for bit.
 
 ## Not done / not verified
 - Neither change has been through a full simulated sweep or acquisition. Verified

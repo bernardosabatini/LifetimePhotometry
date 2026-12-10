@@ -200,11 +200,11 @@ function FLIMIR_DataAcq()
     % fluorescent sample of known lifetime instead references it to that
     % lifetime's phase, atan(omega*tau), so lifetimes read against it come
     % out right.
-    sampleGrid = uigridlayout(calibOuterGrid, [1, 3]);
+    sampleGrid = uigridlayout(calibOuterGrid, [1, 4]);
     sampleGrid.Layout.Row = 2;
     sampleGrid.Padding = [0 0 0 0];
     sampleGrid.ColumnSpacing = 4;
-    sampleGrid.ColumnWidth = {'1x', 80, 24};
+    sampleGrid.ColumnWidth = {'1x', 80, 24, 96};
     app.calibSampleDropdown = uidropdown(sampleGrid, ...
         'Items', {'Reflection (zero shift)', 'Fluorescence (known tau)'}, ...
         'ItemsData', {'reflection', 'fluorescence'}, ...
@@ -223,6 +223,18 @@ function FLIMIR_DataAcq()
     app.calibTauSpinner.Layout.Column = 2;
     nsLbl = uilabel(sampleGrid, 'Text', 'ns');
     nsLbl.Layout.Column = 3;
+
+    % Re-fit the current calibration's recorded sweep against the sample
+    % and lifetime set at left - no new sweep.  The archived file keeps
+    % the raw traces precisely so this is possible.
+    app.recalcBtn = uibutton(sampleGrid, 'Text', 'Recalculate', ...
+        'Enable', 'off', ...
+        'Tooltip', ['Recalculate the current calibration from its ' ...
+                    'recorded sweep using the sample type and lifetime ' ...
+                    'set here, without acquiring again. Saved as a new ' ...
+                    'calibration file and applied.'], ...
+        'ButtonPushedFcn', @(~,~) recalculateCalibration());
+    app.recalcBtn.Layout.Column = 4;
 
     app.calibRefreshBtn = uibutton(calibOuterGrid, ...
         'Text', 'Refresh values', ...
@@ -2228,6 +2240,126 @@ function FLIMIR_DataAcq()
             app.calFileEdit.Tooltip = 'No calibration loaded.';
         else
             app.calFileEdit.Tooltip = app.calibrationFile;
+        end
+        if isfield(app, 'recalcBtn') && isvalid(app.recalcBtn)
+            % Only an archived sweep can be re-fitted (not, say, the
+            % simulator's built-in calibration)
+            app.recalcBtn.Enable = onOff(~isempty(app.calibrationFile) && ...
+                isfile(app.calibrationFile));
+        end
+    end
+
+    function recalculateCalibration()
+        % Re-run the fit on the current calibration's recorded sweep with
+        % the sample type and lifetime now set in the panel.  Only the
+        % reference changes; the dark offsets, intensity sign and ramp
+        % combination are the ones the sweep was recorded with.
+        if app.isRunning
+            uialert(app.fig, 'Stop the acquisition before recalculating.', ...
+                'Acquisition Running');
+            return;
+        end
+        src = app.calibrationFile;
+        if isempty(src) || ~isfile(src)
+            uialert(app.fig, ['There is no calibration file to recalculate. ' ...
+                'Run Calibrate, or load a calibration file, first.'], ...
+                'No Calibration');
+            return;
+        end
+        try
+            [~, cd] = flimir_load_calibration(src);
+        catch ME
+            uialert(app.fig, sprintf('Could not read the calibration:\n%s', ...
+                ME.message), 'Calibration Load Error');
+            return;
+        end
+        if ~all(isfield(cd, {'ai', 'sweeps', 'rate'})) || isempty(cd.ai)
+            uialert(app.fig, ['That calibration file does not contain its ' ...
+                'recorded sweep, so it cannot be recalculated.'], ...
+                'No Recorded Sweep');
+            return;
+        end
+
+        newKind = app.calibSampleDropdown.Value;
+        newTauNs = 0;
+        if strcmp(newKind, 'fluorescence')
+            newTauNs = app.calibTauSpinner.Value;
+        end
+        oldKind = fieldOr(cd, 'sampleKind', 'reflection');
+        oldTauNs = fieldOr(cd, 'tauBarNs', 0);
+        opts = struct('tauBar', newTauNs * 1e-9, ...
+            'offsetVIF', fieldOr(cd, 'offsetVIF', zeros(1, 4)), ...
+            'offsetDC', fieldOr(cd, 'offsetDC', 0), ...
+            'combine', fieldOr(cd, 'mode', 'multiscale'), ...
+            'invertIntensity', fieldOr(cd, 'invertIntensity', false));
+
+        busy = uiprogressdlg(app.fig, 'Title', 'Recalculating', ...
+            'Message', 'Re-fitting the recorded sweep...', 'Indeterminate', 'on');
+        closeBusy = onCleanup(@() delete(busy));
+        try
+            results = calculate_phase_calibration(cd, opts);
+        catch ME
+            uialert(app.fig, sprintf(['The recalculation failed, so the ' ...
+                'current calibration is unchanged:\n%s'], ME.message), ...
+                'Recalculation Failed');
+            return;
+        end
+        if ~isfield(results, 'mixerCalibration') || isempty(results.mixerCalibration)
+            uialert(app.fig, ['The recalculation produced no usable mixer ' ...
+                'calibration, so the current one is unchanged.'], ...
+                'No Usable Calibration', 'Icon', 'warning');
+            return;
+        end
+
+        cd.results = results;
+        cd.sampleKind = newKind;
+        cd.tauBarNs = newTauNs;
+        cd.recalculatedFrom = src;
+        cd.recalculatedAt = char(datetime('now', 'Format', 'yyyy-MM-dd HH:mm:ss'));
+        cd.previousSampleKind = oldKind;
+        cd.previousTauBarNs = oldTauNs;
+        if isfield(cd, 'savedTo'), cd = rmfield(cd, 'savedTo'); end
+
+        % A name of its own, so it can never land on the file it came from
+        folder = strtrim(app.saveDirEdit.Value);
+        if isempty(folder)
+            folder = fileparts(src);
+        end
+        name = sprintf('%s_recalc_phase_calibration.mat', ...
+            char(datetime('now', 'Format', 'yyyy-MM-dd_HH-mm-ss')));
+        try
+            savedTo = flimir_save_calibration(fullfile(folder, name), cd);
+        catch ME
+            savedTo = '';
+            warning('FLIMIR:recalcNotSaved', ...
+                'Recalculated calibration not saved: %s', ME.message);
+        end
+
+        app.mixerCalibration = results.mixerCalibration;
+        setCalibrationFile(savedTo);
+        updateModeLabel();
+        refreshSettingsSummary();
+        delete(closeBusy);
+
+        describeRef = @(k, t) ternary(strcmp(k, 'fluorescence'), ...
+            sprintf('fluorescence, %.3g ns', t), 'reflection (zero shift)');
+        if isempty(savedTo)
+            where = sprintf('\n\nWARNING: it could not be saved to disk.');
+        else
+            where = sprintf('\n\nSaved as:\n%s', savedTo);
+        end
+        uialert(app.fig, sprintf(['Calibration recalculated from the ' ...
+            'recorded sweep - nothing was acquired.\n\nReference: %s -> %s.' ...
+            '\nLifetime and phasor now use it.%s'], ...
+            describeRef(oldKind, oldTauNs), describeRef(newKind, newTauNs), ...
+            where), 'Calibration Recalculated', 'Icon', 'success');
+    end
+
+    function v = fieldOr(s, name, default)
+        if isfield(s, name) && ~isempty(s.(name))
+            v = s.(name);
+        else
+            v = default;
         end
     end
 

@@ -8,6 +8,7 @@ function pass = run_simtest(sampleKind, runSeconds)
 %       startup (Setup runs automatically from a generated settings file)
 %       -> Dark -> Calibrate (multiscale) -> acquisition
 %       -> Avg Calibrate -> acquisition
+%       -> Recalculate at 3.0 ns, then back at 2.4 ns (no new sweep)
 %   then checks what was written to disk against the simulator's truth:
 %       - dark offsets match FlimirDaqSimulated.ChannelOffsets / DcDark
 %       - fitted mixer phases match NominalPhases + PhaseErrors (relative
@@ -185,6 +186,49 @@ check(numel(phaseFiles) == 2, 'second phase calibration archived');
 
 fprintf('\n===== ACQUISITION 2 =====\n');
 r2 = acquire(dataDir, startBtn, btn('End Acquisition'), runSeconds);
+
+%% Recalculate the calibration at a new lifetime, without a sweep
+fprintf('\n===== RECALCULATE CALIBRATION =====\n');
+calEdit = findall(fig, 'Type', 'uieditfield', '-function', ...
+    @(h) endsWith(h.Value, '_phase_calibration.mat'));
+origFile = calEdit(1).Value;
+orig = load(origFile).calibrationData;
+tauSp = findall(fig, 'Type', 'uispinner', 'Tooltip', ...
+    'Lifetime of the fluorescent calibration sample (ns).');
+nBefore = numel(dir(fullfile(dataDir, '*_phase_calibration.mat')));
+tauSp.Value = 3.0;
+t0 = tic;
+press(btn('Recalculate'));
+recalcSecs = toc(t0);
+recFiles = dir(fullfile(dataDir, '*_recalc_phase_calibration.mat'));
+check(isscalar(recFiles), sprintf('recalculated file archived (%.1f s, no sweep)', recalcSecs));
+check(numel(dir(fullfile(dataDir, '*_phase_calibration.mat'))) == nBefore + 1, ...
+    '  no new sweep was recorded');
+rec = load(fullfile(dataDir, recFiles(1).name)).calibrationData;
+check(rec.tauBarNs == 3.0 && strcmp(rec.recalculatedFrom, origFile), ...
+    '  records the new lifetime and its source');
+check(isequal(rec.ai, orig.ai), '  same recorded sweep as the source');
+w0 = orig.results.mixerCalibration.omega;
+dPhi = atan(w0 * 3.0e-9) - atan(w0 * 2.4e-9);
+shift = wrapPi(rec.results.mixerCalibration.phi_actual(:) - ...
+    orig.results.mixerCalibration.phi_actual(:));
+fprintf('  phase shift per channel (deg) %s, expected %.3f\n', ...
+    mat2str(rad2deg(shift'), 4), rad2deg(dPhi));
+check(max(abs(abs(shift) - abs(dPhi))) < 1e-6, ...
+    '  every mixer phase moves by the change in atan(omega*tau)');
+check(strcmp(calEdit(1).Value, fullfile(dataDir, recFiles(1).name)), ...
+    '  recalculated calibration is now the current one');
+% Back to the original lifetime: must reproduce the original fit exactly
+pause(1.1);                 % next file gets a different timestamp
+tauSp.Value = 2.4;
+press(btn('Recalculate'));
+recFiles = dir(fullfile(dataDir, '*_recalc_phase_calibration.mat'));
+[~, newest] = max([recFiles.datenum]);
+back = load(fullfile(dataDir, recFiles(newest).name)).calibrationData;
+d = max(abs(back.results.mixerCalibration.phi_actual(:) - ...
+    orig.results.mixerCalibration.phi_actual(:)));
+check(numel(recFiles) == 2 && d < 1e-12, ...
+    sprintf('  recalculating at 2.4 ns reproduces the original (max diff %.1g rad)', d));
 
 %% Close the app before checking, so a failed check cannot leave it open
 set(fig, 'CloseRequestFcn', '');
