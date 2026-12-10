@@ -178,23 +178,52 @@ function FLIMIR_DataAcq()
     calibPanel = uipanel(settingsGrid, 'Title', 'Calibration');
     calibPanel.Layout.Row = 1;
     calibPanel.Layout.Column = 2;
-    calibOuterGrid = uigridlayout(calibPanel, [3, 1]);
-    calibOuterGrid.RowHeight = {34, 26, '1x'};
+    calibOuterGrid = uigridlayout(calibPanel, [4, 1]);
+    calibOuterGrid.RowHeight = {34, 30, 26, '1x'};
 
     calibActionPanel = uipanel(calibOuterGrid, 'BorderType', 'none');
     calibActionPanel.Layout.Row = 1;
+
+    % What the calibration sample is.  A reflection (or scatterer) has no
+    % lifetime, so the shifter is referenced to zero phase shift.  A
+    % fluorescent sample of known lifetime instead references it to that
+    % lifetime's phase, atan(omega*tau), so lifetimes read against it come
+    % out right.
+    sampleGrid = uigridlayout(calibOuterGrid, [1, 3]);
+    sampleGrid.Layout.Row = 2;
+    sampleGrid.Padding = [0 0 0 0];
+    sampleGrid.ColumnSpacing = 4;
+    sampleGrid.ColumnWidth = {'1x', 80, 24};
+    app.calibSampleDropdown = uidropdown(sampleGrid, ...
+        'Items', {'Reflection (zero shift)', 'Fluorescence (known tau)'}, ...
+        'ItemsData', {'reflection', 'fluorescence'}, ...
+        'Value', 'reflection', ...
+        'Tooltip', ['Calibration sample. Reflection: zero lifetime, ' ...
+                    'so the calibration is referenced to zero phase ' ...
+                    'shift. Fluorescence: a sample of known lifetime, ' ...
+                    'entered at right, which the calibration is ' ...
+                    'referenced to.'], ...
+        'ValueChangedFcn', @(~,~) calibSampleChanged());
+    app.calibSampleDropdown.Layout.Column = 1;
+    app.calibTauSpinner = uispinner(sampleGrid, 'Limits', [0 100], ...
+        'Value', 2.4, 'Step', 0.1, 'ValueDisplayFormat', '%.2f', ...
+        'Enable', 'off', ...
+        'Tooltip', 'Lifetime of the fluorescent calibration sample (ns).');
+    app.calibTauSpinner.Layout.Column = 2;
+    nsLbl = uilabel(sampleGrid, 'Text', 'ns');
+    nsLbl.Layout.Column = 3;
 
     app.calibRefreshBtn = uibutton(calibOuterGrid, ...
         'Text', 'Refresh values', ...
         'Tooltip', ['Re-read the current calibration and detector ' ...
                     'settings into the summary below.'], ...
         'ButtonPushedFcn', @(~,~) refreshSettingsSummary());
-    app.calibRefreshBtn.Layout.Row = 2;
+    app.calibRefreshBtn.Layout.Row = 3;
 
     % Read-only: these are measured, not entered
     app.settingsSummary = uitextarea(calibOuterGrid, 'Editable', 'off', ...
         'FontName', 'Consolas', 'Value', {''});
-    app.settingsSummary.Layout.Row = 3;
+    app.settingsSummary.Layout.Row = 4;
 
     leftGrid = uigridlayout(leftPanel, [20, 2]);
     leftGrid.RowHeight = repmat({30}, 1, 20);
@@ -2675,6 +2704,8 @@ function FLIMIR_DataAcq()
             settings.powerLutFile = '';
         end
         settings.autoBackoff = logical(app.autoBackoffCheck.Value);
+        settings.calibSample = char(string(app.calibSampleDropdown.Value));
+        settings.calibTauNs = app.calibTauSpinner.Value;
         settings.saveLifetime = logical(app.saveLifetimeCheck.Value);
         settings.backoffSetpointV = app.backoffSetpointSpinner.Value;
         settings.saveDirectory = app.saveDirEdit.Value;
@@ -3041,6 +3072,16 @@ function FLIMIR_DataAcq()
             app.autoBackoffCheck.Value = logical(abFlag);
         end
 
+
+        csamp = pickField(settings, 'calibSample');
+        if ischar(csamp) || isstring(csamp)
+            csamp = char(csamp);
+            if ismember(csamp, {'reflection', 'fluorescence'})
+                app.calibSampleDropdown.Value = csamp;
+            end
+        end
+        setSpinnerSafe(app.calibTauSpinner, pickField(settings, 'calibTauNs'));
+        calibSampleChanged();
 
         invFlag = pickField(settings, 'invertIntensity');
         if isscalar(invFlag) && (islogical(invFlag) || (isnumeric(invFlag) && ismember(invFlag, [0 1])))
@@ -3653,6 +3694,11 @@ function FLIMIR_DataAcq()
         else
             s = ', UNSTABLE';
         end
+    end
+
+    function calibSampleChanged()
+        app.calibTauSpinner.Enable = onOff(strcmp( ...
+            app.calibSampleDropdown.Value, 'fluorescence'));
     end
 
     function runCalibration(mode)

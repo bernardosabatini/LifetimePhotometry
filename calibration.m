@@ -51,6 +51,12 @@ function calibrationData = calibration(app, mode, acquireFcn)
 %       device      - device identifier reported by the backend
 %       laserPowerV - laser output level held during the ramps
 %       results     - output of calculate_phase_calibration
+%       sampleKind  - 'reflection' (zero shift) or 'fluorescence'
+%       tauBarNs    - lifetime the calibration is referenced to (ns); 0
+%                     for a reflection
+%
+%   The reference sample is read from app.calibSampleDropdown and
+%   app.calibTauSpinner.
 %
 %   calibration(app, mode, acquireFcn) substitutes acquireFcn for the hardware
 %   pass so the routine can be exercised with no DAQ board attached:
@@ -107,8 +113,23 @@ function calibrationData = calibration(app, mode, acquireFcn)
                 strjoin(string(MULTISCALE_DURATIONS), ', '));
     end
 
+    % --- what the calibration sample is -----------------------------------
+    % A reflection has no lifetime, so tauBar is 0 and the shifter is
+    % referenced to zero phase shift.  A fluorescent sample of known
+    % lifetime references it to atan(omega * tauBar) instead.  Taken from
+    % app.calibSampleDropdown / calibTauSpinner; absent (dry runs, older
+    % callers) means a reflection.
+    tauBarNs = 0;
+    sampleKind = 'reflection';
+    if isfield(app, 'calibSampleDropdown') && ...
+            strcmp(app.calibSampleDropdown.Value, 'fluorescence')
+        sampleKind = 'fluorescence';
+        tauBarNs = app.calibTauSpinner.Value;
+    end
+    tauBar = tauBarNs * 1e-9;
+
     calibrationData = [];
-    dryRun = (nargin >= 3) && ~isempty(acquireFcn);
+    dryRun =(nargin >= 3) && ~isempty(acquireFcn);
 
     % --- device -----------------------------------------------------------
     % All hardware access goes through app.device, a FlimirDaqDevice.  This
@@ -245,6 +266,13 @@ function calibrationData = calibration(app, mode, acquireFcn)
             dev.phaseOutputChannel(), peakVolts, rate, laserPowerV, ...
             nScans / rate);
         icon = 'question';
+        if strcmp(sampleKind, 'fluorescence')
+            msg = sprintf(['%s\n\nSample: fluorescence, referenced to ' ...
+                'tau = %.3g ns.'], msg, tauBarNs);
+        else
+            msg = sprintf(['%s\n\nSample: reflection, referenced to ' ...
+                'zero shift.'], msg);
+        end
         if ~openShutter
             msg = sprintf(['%s\n\nAttenuator is at its dark level (%.2f V), ' ...
                 'so this will record darkness only.'], msg, laserDriveV);
@@ -403,6 +431,8 @@ function calibrationData = calibration(app, mode, acquireFcn)
     calibrationData.darkNote     = darkNote;
     calibrationData.darkSource   = 'dark calibration step';
     calibrationData.invertIntensity = invertIntensity;
+    calibrationData.sampleKind   = sampleKind;
+    calibrationData.tauBarNs     = tauBarNs;
     calibrationData.mode         = mode;
     calibrationData.modeLabel    = modeLabel;
 
@@ -412,7 +442,7 @@ function calibrationData = calibration(app, mode, acquireFcn)
     % the modulation depth - and therefore every lifetime - is computed.
     try
         calibrationData.results = calculate_phase_calibration(calibrationData, ...
-            struct('offsetVIF', darkVIF, 'offsetDC', darkDC, ...
+            struct('tauBar', tauBar, 'offsetVIF', darkVIF, 'offsetDC', darkDC, ...
                    'combine', mode, 'invertIntensity', invertIntensity));
     catch ME
         calibrationData.results = struct('error', ME.message);
