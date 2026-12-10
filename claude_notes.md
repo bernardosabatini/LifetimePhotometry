@@ -121,6 +121,23 @@ value over the 0 V baseline.
    run still saves all raw data, plots intensity only, leaves lifetime/phasor
    NaN; metadata gets `calibrationValid` and `darkCalibration` for post hoc use.
 
+3. **Display dark subtraction, detector fix, layout** (2026-12-10). Run panel
+   checkbox `app.subtractDarkCheck` ("Subtract dark intensity", default on,
+   settings key `subtractDarkIntensity`): the plotted intensity has
+   `darkCalibration.offsetDC` taken off (`displayDarkOffset`, which returns 0
+   with no Dark or a Dark taken with the other inversion). Display only - the
+   raw file and blockLog `intensity_V` stay as measured. `app.chartDarkOffset`
+   is what the chart buffer currently has subtracted; toggling shifts the
+   buffer. `detectorSelectionChanged` no longer drops Setup (it used to leave
+   Setup, Start, Dark and Calibrate all disabled); it reopens the detector and
+   only invalidates if that fails. `invalidateSetup` now uses
+   `setCalibButtonState`. Detector dropdown is locked during a run. Settings
+   column: 24 px rows, 5 px spacing, scrollable, table row gets an 80 px
+   minimum via `fitLeftGrid` when the window is short.
+   **Warning:** on the rig PC `FLIMIR_default_settings.json` is overwritten by
+   the app (NI backend, Dev1). Tests must force the simulated backend; never
+   commit that file's local changes or users' own settings files.
+
 ## Not done / not verified
 - Neither change has been through a full simulated sweep or acquisition. Verified
   only that the GUI builds headlessly and the new controls/labels render.

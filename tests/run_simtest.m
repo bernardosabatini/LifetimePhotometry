@@ -59,8 +59,25 @@ oldPref = [];
 if hadPref, oldPref = getpref('FLIMIR', 'lastSettingsFile'); end
 restorePref = onCleanup(@() restoreThePref(hadPref, oldPref));
 
-% Settings: shipped defaults + a save folder, a laser level and the sample
+% Settings: shipped defaults + a save folder, a laser level and the sample.
+% The defaults file is also what the app saves over on a real rig, so
+% everything that could reach hardware or change the expected numbers is
+% forced here: this test must never set up a real board.
 s = jsondecode(fileread(fullfile(repo, 'FLIMIR_default_settings.json')));
+s.backend = 'FlimirDaqSimulated';
+s.device = 'Sim1';
+s.detector = 'none';
+s.pmtLinked = false;
+s.invertIntensity = false;
+s.powerMinVolts = 5;
+s.powerMaxVolts = 0;
+s.sampleRateHz = 1000;
+s.updateIntervalSeconds = 0.1;
+s.phaseShifterV = 0;
+s.calibrationFile = '';
+s.powerLutFile = '';
+s.extraChannels = {};
+if isfield(s, 'windows'), s = rmfield(s, 'windows'); end
 s.saveDirectory = dataDir;
 s.laserPower = 0.6;               % 5 -> 0 V range, so 2.0 V = sim reference
 s.calibSample = sampleKind;
@@ -89,6 +106,11 @@ figs = findall(groot, 'Type', 'figure');
 fig = figs(arrayfun(@(f) ~isempty(findall(f, 'Type', 'uibutton', ...
     'Text', 'Start Acquisition')), figs));
 check(isscalar(fig), 'app figure found');
+backendDd = findall(fig, 'Type', 'uidropdown', '-function', ...
+    @(h) any(strcmp(h.ItemsData, 'FlimirDaqSimulated')));
+assert(isscalar(backendDd) && strcmp(backendDd.Value, 'FlimirDaqSimulated'), ...
+    'run_simtest:notSimulated', ...
+    'The app is not on the simulated backend - stopping before touching hardware.');
 btn = @(txt) findall(fig, 'Type', 'uibutton', 'Text', txt);
 startBtn = btn('Start Acquisition');
 check(strcmp(startBtn.Enable, 'on'), 'Setup ran at startup (Start enabled)');
@@ -108,6 +130,36 @@ check(strcmp(startBtn.Enable, 'on'), 'session restored after sweep');
 
 fprintf('\n===== ACQUISITION 1 =====\n');
 r1 = acquire(dataDir, startBtn, btn('End Acquisition'), runSeconds);
+
+%% Dark subtraction on the displayed intensity (display only)
+fprintf('\n===== DARK SUBTRACTION ON THE CHART =====\n');
+dk = load(fullfile(dataDir, darkFiles(1).name)).calibrationData.offsetDC;
+cbs = findall(fig, 'Type', 'uicheckbox');
+subDark = cbs(strcmp({cbs.Text}, 'Subtract dark intensity'));
+check(isscalar(subDark) && subDark.Value, 'subtract-dark checkbox present and on by default');
+iLine = findall(fig, 'Type', 'line', 'Color', [0.8 0.2 0]);
+logI = r1.blockLog(:, strcmp(r1.cols, 'intensity_V'));
+shown = iLine(1).YData(isfinite(iLine(1).YData));
+check(~isempty(shown) && all(ismembertol(shown, logI - dk, 1e-9, 'DataScale', 1)), ...
+    sprintf('plotted intensity = logged intensity - dark (%.1f mV)', 1000 * dk));
+subDark.Value = false;
+subDark.ValueChangedFcn(subDark, []);
+shown = iLine(1).YData(isfinite(iLine(1).YData));
+check(all(ismembertol(shown, logI, 1e-9, 'DataScale', 1)), ...
+    'unticking it puts the plotted intensity back to the logged value');
+subDark.Value = true;
+subDark.ValueChangedFcn(subDark, []);
+
+%% Changing the detector must not lock out the calibration buttons
+fprintf('\n===== DETECTOR CHANGE =====\n');
+det = findall(fig, 'Type', 'uidropdown', '-function', ...
+    @(h) any(strcmp(h.ItemsData, 'thorlabsPMT2100')));
+det.Value = 'none';
+det.ValueChangedFcn(det, []);
+drawnow;
+check(all(strcmp({btn('Calibrate').Enable, btn('Dark').Enable, ...
+    btn('Avg Calibrate').Enable, startBtn.Enable}, 'on')), ...
+    'Calibrate, Dark, Avg Calibrate and Start still enabled after a detector change');
 
 %% Averaged calibration and a run
 fprintf('\n===== CALIBRATE (averaged) =====\n');

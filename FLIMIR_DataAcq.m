@@ -225,10 +225,23 @@ function FLIMIR_DataAcq()
         'FontName', 'Consolas', 'Value', {''});
     app.settingsSummary.Layout.Row = 4;
 
+    % 19 fixed rows plus the table.  At 30 px rows and the default 10 px
+    % spacing they needed about 780 px, more than the 750 px window, so
+    % the bottom rows were cut off and the table collapsed.  Tighter rows
+    % fit the column into about 560 px; Scrollable keeps everything
+    % reachable on a window shorter than that.
     leftGrid = uigridlayout(leftPanel, [20, 2]);
-    leftGrid.RowHeight = repmat({30}, 1, 20);
+    leftGrid.RowHeight = repmat({24}, 1, 20);
     leftGrid.RowHeight{12} = '1x';  % extra channels table gets remaining space
-    leftGrid.ColumnWidth = {115, '1x'};  % fixed label column, rest to controls
+    leftGrid.RowSpacing = 5;
+    leftGrid.Padding = [8 6 8 6];
+    leftGrid.Scrollable = 'on';
+    leftGrid.ColumnWidth = {125, '1x'};  % fixed label column, rest to controls
+    % A '1x' row shrinks to nothing once the fixed rows overflow, which
+    % would leave the extra-channels table as a bare header.  Below that
+    % height give it a fixed minimum instead and let the column scroll.
+    leftPanel.AutoResizeChildren = 'off';
+    leftPanel.SizeChangedFcn = @(~,~) fitLeftGrid();
 
     % Every child below gets an explicit Layout.Row/Layout.Column. Relying on
     % auto-placement breaks as soon as a component spans both columns, which
@@ -565,7 +578,7 @@ function FLIMIR_DataAcq()
     % existing setup and is locked out while an acquisition is running
     app.configControls = {app.deviceDropdown, scanBtn, app.sampleRateSpinner, ...
         app.updateIntervalSpinner, addAIBtn, addDIBtn, removeChanBtn, ...
-        app.extraChannelsTable};
+        app.extraChannelsTable, app.detectorDropdown};
 
     % --- Setup, on both tabs -------------------------------------------
     % Setup is the one configuration action wanted from the run tab too,
@@ -615,7 +628,7 @@ function FLIMIR_DataAcq()
 
     % --- Run controls, on the Acquisition tab --------------------------
     runGrid = uigridlayout(runPanel, [8, 1]);
-    runGrid.RowHeight = {34, 34, 34, 18, 30, 28, 28, '1x'};
+    runGrid.RowHeight = {34, 34, 34, 18, 30, 28, 24, '1x'};
 
     runSetupBtn = uibutton(runGrid, 'Text', 'Setup Acquisition', ...
         'BackgroundColor', [0.3 0.6 1], ...
@@ -662,10 +675,23 @@ function FLIMIR_DataAcq()
     app.runLamp = uilamp(detStatusGrid, 'Color', [0.75 0.75 0.75]);
     app.runLamp.Layout.Column = 2;
 
+    % Display only: the intensity trace is shown with the dark level
+    % (offsetDC from the Dark calibration) taken off, so it reads as
+    % signal above dark.  The raw file and the block log are untouched.
+    app.subtractDarkCheck = uicheckbox(runGrid, ...
+        'Text', 'Subtract dark intensity', 'Value', true, ...
+        'Tooltip', ['Show the intensity trace with the dark level from ' ...
+                    'the Dark calibration subtracted. Display only - the ' ...
+                    'saved data are not changed. Has no effect until ' ...
+                    'Dark has been run.'], ...
+        'ValueChangedFcn', @(~,~) subtractDarkChanged());
+    app.subtractDarkCheck.Layout.Row = 7;
+    app.chartDarkOffset = 0;   % dark level taken off the plotted intensity
+
     % What the run will actually compute, given the calibration state
     app.modeLabel = uilabel(runGrid, 'Text', '', 'FontAngle', 'italic', ...
-        'WordWrap', 'on');
-    app.modeLabel.Layout.Row = 7;
+        'WordWrap', 'on', 'VerticalAlignment', 'top');
+    app.modeLabel.Layout.Row = 8;
 
     % --- Saturation back-off (row 17) ----------------------------------
     % Recovering from a railed mixer is a mechanical response - wind the
@@ -713,7 +739,7 @@ function FLIMIR_DataAcq()
     placeInGrid(lutGrid, 18, 2);
     lutGrid.Padding = [0 0 0 0];
     lutGrid.ColumnSpacing = 4;
-    lutGrid.ColumnWidth = {'1x', 58, 108};
+    lutGrid.ColumnWidth = {'1x', 68, 108};
 
     app.lutFileEdit = uieditfield(lutGrid, 'text', 'Editable', 'off', ...
         'Value', '', 'Placeholder', '(no LUT loaded)', ...
@@ -1070,7 +1096,7 @@ function FLIMIR_DataAcq()
         set(app.setupBtn, 'Enable', 'on');
         app.startBtn.Enable = 'off';
         app.endBtn.Enable = 'off';
-        app.calibBtn.Enable = 'off';
+        setCalibButtonState();   % Dark, both sweeps and Find, together
     end
 
     function v = laserVoltsFor(power)
@@ -1485,6 +1511,20 @@ function FLIMIR_DataAcq()
             app.deviceDropdown.Tooltip = '';
         else
             app.deviceDropdown.Tooltip = char(items(idx));
+        end
+    end
+
+    function fitLeftGrid()
+        TABLE_MIN = 80;   % px: header plus about two rows
+        others = leftGrid.RowHeight;
+        others(12) = [];   % the table row itself
+        fixed = sum([others{:}]);
+        need = fixed + (numel(leftGrid.RowHeight) - 1) * leftGrid.RowSpacing ...
+            + sum(leftGrid.Padding([2 4])) + TABLE_MIN;
+        if leftPanel.InnerPosition(4) < need
+            leftGrid.RowHeight{12} = TABLE_MIN;
+        else
+            leftGrid.RowHeight{12} = '1x';
         end
     end
 
@@ -2566,7 +2606,10 @@ function FLIMIR_DataAcq()
             % built them: lifetime, intensity, then the block mean of each
             % extra channel flagged for plotting.  S and G are not traced
             % here - they go to the phasor plot.
-            values = [lt; intens];
+            % The intensity is plotted above dark when that is switched
+            % on; the block log below keeps the value as measured
+            app.chartDarkOffset = displayDarkOffset();
+            values = [lt; intens - app.chartDarkOffset];
             for k = 1:numel(app.extraColumns)
                 col = app.extraColumns(k);
                 if col <= size(data, 2)
@@ -2713,6 +2756,7 @@ function FLIMIR_DataAcq()
         settings.calibSample = char(string(app.calibSampleDropdown.Value));
         settings.calibTauNs = app.calibTauSpinner.Value;
         settings.saveLifetime = logical(app.saveLifetimeCheck.Value);
+        settings.subtractDarkIntensity = logical(app.subtractDarkCheck.Value);
         settings.backoffSetpointV = app.backoffSetpointSpinner.Value;
         settings.saveDirectory = app.saveDirEdit.Value;
         % The calibration travels with the settings as a path, not a copy:
@@ -3072,6 +3116,11 @@ function FLIMIR_DataAcq()
         if isscalar(slFlag) && (islogical(slFlag) || (isnumeric(slFlag) && ismember(slFlag, [0 1])))
             app.saveLifetimeCheck.Value = logical(slFlag);
         end
+        sdFlag = pickField(settings, 'subtractDarkIntensity');
+        if isscalar(sdFlag) && (islogical(sdFlag) || (isnumeric(sdFlag) && ismember(sdFlag, [0 1])))
+            app.subtractDarkCheck.Value = logical(sdFlag);
+        end
+        updateIntensityLabel();
 
         abFlag = pickField(settings, 'autoBackoff');
         if isscalar(abFlag) && (islogical(abFlag) || (isnumeric(abFlag) && ismember(abFlag, [0 1])))
@@ -3254,6 +3303,7 @@ function FLIMIR_DataAcq()
                 ternary(numel(stale) > 1, ' and Calibrate', '')), ...
                 'Calibration No Longer Matches', 'Icon', 'warning');
         end
+        updateIntensityLabel();
         refreshSettingsSummary();
     end
 
@@ -3299,16 +3349,22 @@ function FLIMIR_DataAcq()
     end
 
     function detectorSelectionChanged()
-        % Changing detector invalidates the setup: the new one has to be
-        % opened, and any calibration taken with the old one described
-        % different hardware.
+        % The DAQ session does not depend on the detector, so a set-up
+        % session stays set up: the newly selected detector is claimed
+        % straight away, as Setup would have done.  Only if it cannot be
+        % opened does Setup have to run again - through invalidateSetup,
+        % which re-enables the Setup button.  (This used to drop the
+        % session itself and leave Setup disabled, so choosing "None"
+        % greyed out every button with no way back short of a restart.)
         closeDetector();
         scanDetectorDevices();
-        if app.isSetUp
-            app.isSetUp = false;
-            app.startBtn.Enable = 'off';
-            setCalibButtonState();
+        if app.isSetUp && ~app.isRunning
+            if ~openDetector()
+                invalidateSetup();
+            end
         end
+        setCalibButtonState();
+        refreshSettingsSummary();
     end
 
     function detectorHVChanged()
@@ -3420,6 +3476,13 @@ function FLIMIR_DataAcq()
         L{end+1} = sprintf('  auto back-off  %s  (set point %.1f V)', ...
             onOff(app.autoBackoffCheck.Value), app.backoffSetpointSpinner.Value);
         L{end+1} = sprintf('  save lifetime  %s', onOff(app.saveLifetimeCheck.Value));
+        if ~isfield(app, 'subtractDarkCheck')
+            % still being built
+        elseif app.subtractDarkCheck.Value && displayDarkOffset() == 0
+            L{end+1} = '  minus dark     on (no usable Dark - nothing subtracted)';
+        else
+            L{end+1} = sprintf('  minus dark     %s', onOff(app.subtractDarkCheck.Value));
+        end
         if isempty(app.powerLut)
             L{end+1} = '  power LUT      none';
         else
@@ -3716,6 +3779,7 @@ function FLIMIR_DataAcq()
             app.mixerCalibration.offsetVIF = darkData.offsetVIF;
             app.mixerCalibration.offsetDC = darkData.offsetDC;
         end
+        updateIntensityLabel();
         setCalibButtonState();
         refreshSettingsSummary();
     end
@@ -3734,6 +3798,54 @@ function FLIMIR_DataAcq()
         else
             s = ', UNSTABLE';
         end
+    end
+
+    function v = displayDarkOffset()
+        % The dark level to take off the plotted intensity: offsetDC from
+        % the Dark calibration, when subtraction is on and that record
+        % was measured with the intensity the same way up as now.
+        % Otherwise zero, so the trace is shown as measured.
+        v = 0;
+        if ~isfield(app, 'subtractDarkCheck') || ~app.subtractDarkCheck.Value
+            return;
+        end
+        d = app.darkCalibration;
+        if isempty(d) || ~isfield(d, 'offsetDC') || ~isfinite(d.offsetDC)
+            return;
+        end
+        if isfield(d, 'invertIntensity') && ...
+                d.invertIntensity ~= app.invertIntensityCheck.Value
+            return;
+        end
+        v = d.offsetDC;
+    end
+
+    function subtractDarkChanged()
+        % Move what is already on the chart to the new baseline, so the
+        % trace does not step partway across the window, then re-fit the
+        % intensity axis to it.
+        newOffset = displayDarkOffset();
+        if size(app.chartY, 1) >= 2
+            app.chartY(2, :) = app.chartY(2, :) + app.chartDarkOffset - newOffset;
+        end
+        app.chartDarkOffset = newOffset;
+        updateIntensityLabel();
+        redrawChart();
+        resetChartRange();
+        refreshSettingsSummary();
+    end
+
+    function updateIntensityLabel()
+        if ~isfield(app, 'chartAx') || ~isvalid(app.chartAx)
+            return;
+        end
+        yyaxis(app.chartAx, 'right');
+        if displayDarkOffset() ~= 0
+            ylabel(app.chartAx, 'Intensity above dark (V)');
+        else
+            ylabel(app.chartAx, 'Intensity (VDC)');
+        end
+        yyaxis(app.chartAx, 'left');
     end
 
     function calibSampleChanged()
