@@ -2352,10 +2352,11 @@ function FLIMIR_DataAcq()
             resetPhasorTrail();
 
             nPlotted = numel(app.extraPlotNames);
-            if isempty(app.mixerCalibration)
-                calNote = sprintf(['\n\nNo mixer calibration loaded, so ' ...
-                    'lifetime and phasor\nwill not be computed. Run ' ...
-                    'Calibration first.']);
+            if ~calibrationValid()
+                calNote = sprintf(['\n\nNo valid mixer calibration, so ' ...
+                    'lifetime and phasor\nwill not be computed. All data ' ...
+                    'is still saved and the intensity is plotted, so it ' ...
+                    'can be calibrated post hoc.']);
                 calIcon = 'warning';
             else
                 calNote = sprintf('\nCalibration: %s', ...
@@ -2460,6 +2461,11 @@ function FLIMIR_DataAcq()
             metadata.laserPower = app.laserPower;
             metadata.phaseShifterV = app.phaseVolts;
             metadata.mixerCalibration = app.mixerCalibration;
+            % Whether the lifetime was computed live, and the dark offsets
+            % in force, so a run without a valid calibration can be
+            % calibrated afterwards from the raw file alone
+            metadata.calibrationValid = calibrationValid();
+            metadata.darkCalibration = app.darkCalibration;
             metadata.invertIntensity = logical(app.invertIntensityCheck.Value);
             metadata.powerLut = app.powerLut;   %% empty when none loaded
             metadata.updateInterval = app.blockPeriod;
@@ -2539,7 +2545,7 @@ function FLIMIR_DataAcq()
             % constants.  So the run records everything but displays only
             % the intensity, and the lifetime and phasor stay blank.
             nDefault = min(5, size(data, 2));
-            if isempty(app.mixerCalibration)
+            if ~calibrationValid()
                 lt = NaN; s = NaN; g = NaN;
             else
                 [lt, s, g] = calculate_tau_s_g(data(:, 1:nDefault), ...
@@ -3467,9 +3473,15 @@ function FLIMIR_DataAcq()
         L{end+1} = '';
         L{end+1} = '--- mixer calibration (measured) ---';
         mc = app.mixerCalibration;
-        if isempty(mc)
-            L{end+1} = '  none - lifetime and phasor are unavailable';
-            L{end+1} = '  Start will record and display intensity only';
+        if ~calibrationValid()
+            if isempty(mc)
+                L{end+1} = '  none - lifetime and phasor are unavailable';
+            else
+                L{end+1} = ['  present but NOT VALID (incomplete, or taken ' ...
+                    'with the other intensity inversion)'];
+            end
+            L{end+1} = '  Start will save all data and plot intensity only;';
+            L{end+1} = '  calibrate post hoc from the saved file';
         else
             L{end+1} = sprintf('  file           %s', ...
                 emptyAs(app.calibrationFile, '(from the device)'));
@@ -3504,14 +3516,42 @@ function FLIMIR_DataAcq()
         updateModeLabel();
     end
 
+    function tf = calibrationValid()
+        % True when the mixer calibration can actually produce a lifetime:
+        % every field calculate_tau_s_g needs is present and finite, and
+        % it was taken with the same intensity inversion as the data now
+        % being recorded.  Anything else is treated as no calibration.
+        tf = false;
+        mc = app.mixerCalibration;
+        if isempty(mc) || ~isstruct(mc)
+            return;
+        end
+        required = {'phi_actual', 'max_VIF', 'min_VIF', 'meanVDC', ...
+                    'tau_bar', 'omega'};
+        for i = 1:numel(required)
+            if ~isfield(mc, required{i}) || isempty(mc.(required{i})) ...
+                    || any(~isfinite(mc.(required{i})(:)))
+                return;
+            end
+        end
+        if mc.meanVDC == 0
+            return;
+        end
+        if isfield(mc, 'invertIntensity') && ...
+                mc.invertIntensity ~= app.invertIntensityCheck.Value
+            return;
+        end
+        tf = true;
+    end
+
     function updateModeLabel()
         % Say plainly what a run will compute, because it changes with
         % the calibration and it is not otherwise obvious from the plots
         if ~isfield(app, 'modeLabel') || ~isvalid(app.modeLabel)
             return;
         end
-        if isempty(app.mixerCalibration)
-            app.modeLabel.Text = 'No calibration: intensity only';
+        if ~calibrationValid()
+            app.modeLabel.Text = 'No valid calibration: intensity only (all data saved)';
             app.modeLabel.FontColor = [0.75 0.35 0];
         else
             app.modeLabel.Text = 'Calibrated: lifetime, intensity and phasor';
