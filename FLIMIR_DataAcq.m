@@ -46,6 +46,14 @@ function FLIMIR_DataAcq()
 %   A save directory must be chosen before Setup Acquisition will run;
 %   there is deliberately no default.
 
+    % Use this copy's own helpers.  addpath puts these folders first, so
+    % another clone of the project on the saved MATLAB path cannot supply
+    % an older ThorlabsPMT or analysis function.  (That happened: an old
+    % clone's pmt folder was on the path and this file never added its
+    % own, so the PMT class came from the old clone.)
+    appFolder = fileparts(mfilename('fullpath'));
+    addpath(appFolder, fullfile(appFolder, 'pmt'));
+
     %% Create app data structure
     app = struct();
     % The one object that talks to hardware.  Everything below this line
@@ -111,6 +119,9 @@ function FLIMIR_DataAcq()
     % --- detector -----------------------------------------------------
     app.detector = [];          % FlimirDetector, or empty for 'none'
     app.detectorPowered = false;
+    app.pmtTripped = false;     % last-read PMT overcurrent state
+    app.pmtTripKnown = true;
+    app.pmtTripTimer = [];      % polls the trip flag while the head is open
 
     % --- raw channel monitor ------------------------------------------
     % An optional second chart recorder showing the acquired inputs
@@ -452,8 +463,9 @@ function FLIMIR_DataAcq()
                     'calibration and each run and lowered afterwards, ' ...
                     'so every measurement is taken at the same ' ...
                     'detector setting. When clear, nothing touches the ' ...
-                    'detector automatically.'], ...
-        'ValueChangedFcn', @(~,~) refreshSettingsSummary());
+                    'detector automatically. Ticking it with Detector ' ...
+                    'set to None selects the Thorlabs PMT2100.'], ...
+        'ValueChangedFcn', @(~,~) pmtLinkChanged());
     placeInGrid(app.pmtLinkCheck, 15, [1 2]);
 
     % Wiring the phase shifter output back into a spare analog input lets
@@ -627,8 +639,9 @@ function FLIMIR_DataAcq()
     app.avgCalibBtn.Layout.Column = 3;
 
     % --- Run controls, on the Acquisition tab --------------------------
-    runGrid = uigridlayout(runPanel, [8, 1]);
-    runGrid.RowHeight = {34, 34, 34, 18, 30, 28, 24, '1x'};
+    runGrid = uigridlayout(runPanel, [10, 1]);
+    runGrid.RowHeight = {34, 34, 34, 18, 30, 28, 0, 84, 24, '1x'};
+    app.runGrid = runGrid;   % row 7 (PMT trip) is opened only for a Thorlabs PMT
 
     runSetupBtn = uibutton(runGrid, 'Text', 'Setup Acquisition', ...
         'BackgroundColor', [0.3 0.6 1], ...
@@ -675,6 +688,66 @@ function FLIMIR_DataAcq()
     app.runLamp = uilamp(detStatusGrid, 'Color', [0.75 0.75 0.75]);
     app.runLamp.Layout.Column = 2;
 
+    % Thorlabs PMT overcurrent protection: its status, polled once a
+    % second while the head is open, and a reset.  The row is collapsed
+    % (height 0, controls hidden) for any other detector.
+    tripGrid = uigridlayout(runGrid, [1, 2]);
+    tripGrid.Layout.Row = 7;
+    tripGrid.Padding = [0 0 0 0];
+    tripGrid.ColumnSpacing = 6;
+    tripGrid.ColumnWidth = {'1x', 90};
+    app.pmtTripLabel = uilabel(tripGrid, 'Text', 'PMT: --', ...
+        'FontWeight', 'bold', 'Visible', 'off', ...
+        'Tooltip', ['Overcurrent protection of the Thorlabs PMT, read ' ...
+                    'from the head once a second. A trip switches the ' ...
+                    'HV off; block the light, then press Reset PMT.']);
+    app.pmtTripLabel.Layout.Column = 1;
+    app.pmtResetBtn = uibutton(tripGrid, 'Text', 'Reset PMT', ...
+        'Visible', 'off', ...
+        'Tooltip', ['Clear a trip: HV off then on, as Thorlabs'' own ' ...
+                    'Reset does. Left on during a run or calibration, ' ...
+                    'off otherwise. Remove the light that caused it first.'], ...
+        'ButtonPushedFcn', @(~,~) resetDetectorTrip());
+    app.pmtResetBtn.Layout.Column = 2;
+
+    % Live readouts: mean lifetime and intensity over the last 100 ms of
+    % samples, recomputed with every block.  The lifetime is estimated
+    % from that 100 ms window of raw data, exactly as a block is, so it is
+    % an average over the window rather than an average of block values.
+    readGrid = uigridlayout(runGrid, [3, 2]);
+    readGrid.Layout.Row = 8;
+    readGrid.Padding = [0 0 0 0];
+    readGrid.RowSpacing = 4;
+    readGrid.ColumnSpacing = 6;
+    readGrid.ColumnWidth = {62, '1x'};
+    readGrid.RowHeight = {16, 30, 30};
+    readHead = uilabel(readGrid, 'Text', 'Last 100 ms average', ...
+        'FontWeight', 'bold');
+    readHead.Layout.Row = 1;
+    readHead.Layout.Column = [1 2];
+    app.readoutLifetimeLabel = uilabel(readGrid, 'Text', 'Lifetime');
+    app.readoutLifetimeLabel.Layout.Row = 2;
+    app.readoutLifetimeLabel.Layout.Column = 1;
+    app.readoutLifetimeField = uieditfield(readGrid, 'text', ...
+        'Editable', 'off', 'Value', '--', 'FontSize', 16, ...
+        'FontWeight', 'bold', 'HorizontalAlignment', 'right', ...
+        'Tooltip', ['Lifetime estimated from the last 100 ms of samples ' ...
+                    '(blank until a valid calibration is loaded).']);
+    app.readoutLifetimeField.Layout.Row = 2;
+    app.readoutLifetimeField.Layout.Column = 2;
+    app.readoutIntensityLabel = uilabel(readGrid, 'Text', 'Intensity');
+    app.readoutIntensityLabel.Layout.Row = 3;
+    app.readoutIntensityLabel.Layout.Column = 1;
+    app.readoutIntensityField = uieditfield(readGrid, 'text', ...
+        'Editable', 'off', 'Value', '--', 'FontSize', 16, ...
+        'FontWeight', 'bold', 'HorizontalAlignment', 'right', ...
+        'Tooltip', ['Mean of ai4 over the last 100 ms, minus the dark ' ...
+                    'level when "Subtract dark intensity" is ticked.']);
+    app.readoutIntensityField.Layout.Row = 3;
+    app.readoutIntensityField.Layout.Column = 2;
+    app.readoutWindowSeconds = 0.1;
+    app.recentRaw = [];        % last readoutWindowSeconds of ai0..ai4
+
     % Display only: the intensity trace is shown with the dark level
     % (offsetDC from the Dark calibration) taken off, so it reads as
     % signal above dark.  The raw file and the block log are untouched.
@@ -685,13 +758,13 @@ function FLIMIR_DataAcq()
                     'saved data are not changed. Has no effect until ' ...
                     'Dark has been run.'], ...
         'ValueChangedFcn', @(~,~) subtractDarkChanged());
-    app.subtractDarkCheck.Layout.Row = 7;
+    app.subtractDarkCheck.Layout.Row = 9;
     app.chartDarkOffset = 0;   % dark level taken off the plotted intensity
 
     % What the run will actually compute, given the calibration state
     app.modeLabel = uilabel(runGrid, 'Text', '', 'FontAngle', 'italic', ...
         'WordWrap', 'on', 'VerticalAlignment', 'top');
-    app.modeLabel.Layout.Row = 8;
+    app.modeLabel.Layout.Row = 10;
 
     % --- Saturation back-off (row 17) ----------------------------------
     % Recovering from a railed mixer is a mechanical response - wind the
@@ -2483,6 +2556,9 @@ function FLIMIR_DataAcq()
             app.nSamplesWritten = 0;
             app.callbackCount = 0;
             app.currentTime = 0;
+            app.recentRaw = [];
+            app.readoutLifetimeField.Value = '--';
+            app.readoutIntensityField.Value = '--';
 
             % Clear chart traces and phasor points (resetPhasorTrail also
             % empties sBuffer/gBuffer)
@@ -2625,6 +2701,7 @@ function FLIMIR_DataAcq()
 
             appendChartSample(values, rawValues);
             updateTimeLimits();
+            updateRecentReadouts(data(:, 1:nDefault));
 
             % One row per block: what was commanded on ao0 at the time,
             % and what came out of it.  Accumulated in memory rather than
@@ -3367,6 +3444,24 @@ function FLIMIR_DataAcq()
         refreshSettingsSummary();
     end
 
+    function pmtLinkChanged()
+        % Linking with Detector set to None used to do nothing at all:
+        % setDetectorPower found no head and quietly reported success, so
+        % the HV never came up and nothing said why.  Ticking the link is
+        % a clear request for the PMT, so select it.
+        if app.pmtLinkCheck.Value && strcmp(app.detectorDropdown.Value, 'none')
+            app.detectorDropdown.Value = 'thorlabsPMT2100';
+            detectorSelectionChanged();
+            if isempty(app.detectorDeviceDropdown.Value)
+                uialert(app.fig, ['No Thorlabs PMT was found on USB, so ' ...
+                    'the HV cannot be switched. Connect the head (and ' ...
+                    'close Thorlabs'' own PMT2100 software), then press ' ...
+                    'Scan.'], 'Detector Not Found', 'Icon', 'warning');
+            end
+        end
+        refreshSettingsSummary();
+    end
+
     function detectorHVChanged()
         % If the HV is live, follow the spinner immediately so what the
         % user sees on the chart matches what the box says.
@@ -3390,6 +3485,7 @@ function FLIMIR_DataAcq()
             case 'thorlabsPMT2100'
                 try
                     app.detector = ThorlabsPMT(app.detectorDeviceDropdown.Value);
+                    startTripPolling();
                 catch ME
                     tf = false;
                     uialert(app.fig, sprintf(['Could not open the ' ...
@@ -3402,6 +3498,7 @@ function FLIMIR_DataAcq()
     end
 
     function closeDetector()
+        stopTripPolling();
         if ~isempty(app.detector)
             try
                 delete(app.detector);   % powers down if it was powered up
@@ -3662,13 +3759,133 @@ function FLIMIR_DataAcq()
             tip = 'Detector open, HV off';
             txt = 'Detector: off';
         end
+        if app.pmtTripped
+            c = [0.9 0.1 0.1];
+            tip = 'PMT overcurrent protection TRIPPED - HV is off';
+            txt = 'Detector: TRIPPED';
+        end
         app.detectorLamp.Color = c;
         app.detectorLamp.Tooltip = tip;
+        updateTripDisplay();
         % The same state, mirrored onto the run tab
         if isfield(app, 'runLamp') && isvalid(app.runLamp)
             app.runLamp.Color = c;
             app.runLamp.Tooltip = tip;
             app.detectorStatusLabel.Text = txt;
+        end
+    end
+
+    function updateTripDisplay()
+        % Trip flag and Reset button exist only for the Thorlabs head;
+        % for any other detector their row on the Run panel collapses.
+        if ~isfield(app, 'pmtTripLabel') || ~isvalid(app.pmtTripLabel)
+            return;
+        end
+        isPmt = strcmp(app.detectorDropdown.Value, 'thorlabsPMT2100');
+        app.pmtTripLabel.Visible = isPmt;
+        app.pmtResetBtn.Visible = isPmt;
+        app.runGrid.RowHeight{7} = ternary(isPmt, 28, 0);
+        if ~isPmt
+            return;
+        end
+        if isempty(app.detector)
+            app.pmtTripLabel.Text = 'PMT: not open';
+            app.pmtTripLabel.FontColor = [0.4 0.4 0.4];
+            app.pmtResetBtn.Enable = 'off';
+            return;
+        end
+        app.pmtResetBtn.Enable = 'on';
+        if app.pmtTripped
+            app.pmtTripLabel.Text = 'PMT: TRIPPED';
+            app.pmtTripLabel.FontColor = [0.85 0 0];
+            app.pmtResetBtn.BackgroundColor = [1 0.6 0.3];
+        else
+            app.pmtTripLabel.Text = ternary(isfield(app, 'pmtTripKnown') && ...
+                ~app.pmtTripKnown, 'PMT: status unreadable', 'PMT: OK');
+            app.pmtTripLabel.FontColor = [0.2 0.5 0.2];
+            app.pmtResetBtn.BackgroundColor = [0.96 0.96 0.96];
+        end
+    end
+
+    function startTripPolling()
+        stopTripPolling();
+        app.pmtTripped = false;
+        app.pmtTripKnown = true;
+        app.pmtTripTimer = timer('Name', 'FLIMIR_PMT_trip', ...
+            'ExecutionMode', 'fixedSpacing', 'Period', 1, ...
+            'BusyMode', 'drop', 'TimerFcn', @(~,~) checkDetectorTrip());
+        start(app.pmtTripTimer);
+        checkDetectorTrip();
+    end
+
+    function stopTripPolling()
+        if ~isempty(app.pmtTripTimer)
+            try
+                stop(app.pmtTripTimer);
+                delete(app.pmtTripTimer);
+            catch
+            end
+        end
+        app.pmtTripTimer = [];
+        app.pmtTripped = false;
+    end
+
+    function checkDetectorTrip()
+        % Read the head's protection flag.  A new trip is announced once;
+        % the flag then stays red until the head reads healthy again
+        % (after Reset PMT).
+        try
+            if isempty(app.detector) || ~isvalid(app.detector) || ...
+                    ~isa(app.detector, 'ThorlabsPMT') || ~isvalid(app.fig)
+                return;
+            end
+            [tf, known] = app.detector.isTripped();
+            if ~known && app.detector.Busy
+                return;     % mid-apply; ask again next time
+            end
+            wasTripped = app.pmtTripped;
+            app.pmtTripKnown = known;
+            app.pmtTripped = tf;
+            if tf ~= wasTripped
+                updateDetectorLamp();
+            else
+                updateTripDisplay();
+            end
+            if tf && ~wasTripped
+                fprintf('%s  PMT overcurrent protection TRIPPED\n', ...
+                    char(datetime('now', 'Format', 'HH:mm:ss')));
+                uialert(app.fig, ['The PMT''s overcurrent protection ' ...
+                    'has tripped and its high voltage is off - data ' ...
+                    'from now on has no signal.' newline newline ...
+                    'Block the light that caused it, then press ' ...
+                    'Reset PMT on the Acquisition tab.'], 'PMT Tripped', ...
+                    'Icon', 'error');
+            end
+        catch ME
+            fprintf('PMT trip check failed: %s\n', ME.message);
+        end
+    end
+
+    function resetDetectorTrip()
+        % As Thorlabs' Reset: HV off then on.  Left on only if the app
+        % had it on (a run or calibration in progress), so a reset
+        % between runs does not leave the HV live.
+        if isempty(app.detector) || ~isvalid(app.detector)
+            return;
+        end
+        try
+            app.detector.resetTrip(app.detectorPowered, ...
+                app.detectorHVSpinner.Value);
+        catch ME
+            uialert(app.fig, sprintf('PMT reset failed:\n%s', ME.message), ...
+                'Detector Error');
+        end
+        pause(0.2);
+        checkDetectorTrip();
+        if app.pmtTripped
+            uialert(app.fig, ['The PMT still reports a trip. Make sure ' ...
+                'no light reaches it, then reset again.'], 'PMT Tripped', ...
+                'Icon', 'warning');
         end
     end
 
@@ -3820,6 +4037,53 @@ function FLIMIR_DataAcq()
         v = d.offsetDC;
     end
 
+    function updateRecentReadouts(block)
+        % Append a block (ai0..ai4, already sign-corrected) to the rolling
+        % 100 ms window and refresh the two readouts.  An empty block just
+        % recomputes from what is held, e.g. after the dark subtraction is
+        % switched.  Blocks longer than the window contribute only their
+        % last 100 ms; shorter ones accumulate.
+        if ~isfield(app, 'readoutLifetimeField') || ~isvalid(app.readoutLifetimeField)
+            return;
+        end
+        if ~isempty(block)
+            nWin = max(1, round(app.readoutWindowSeconds * app.sampleRate));
+            if size(app.recentRaw, 2) ~= size(block, 2)
+                app.recentRaw = [];
+            end
+            app.recentRaw = [app.recentRaw; block];
+            if size(app.recentRaw, 1) > nWin
+                app.recentRaw = app.recentRaw(end-nWin+1:end, :);
+            end
+        end
+        w = app.recentRaw;
+        if isempty(w)
+            return;
+        end
+
+        lt = NaN;
+        if size(w, 2) >= 5 && calibrationValid()
+            lt = calculate_tau_s_g(w(:, 1:5), app.sampleRate, app.mixerCalibration);
+        end
+        if isfinite(lt)
+            app.readoutLifetimeField.Value = sprintf('%.3f ns', lt);
+        else
+            app.readoutLifetimeField.Value = '--';
+        end
+
+        if size(w, 2) >= 5
+            iv = mean(w(:, 5), 'omitnan');
+        else
+            iv = mean(w, 'all', 'omitnan');
+        end
+        iv = iv - displayDarkOffset();
+        if abs(iv) < 1
+            app.readoutIntensityField.Value = sprintf('%.2f mV', 1000 * iv);
+        else
+            app.readoutIntensityField.Value = sprintf('%.4f V', iv);
+        end
+    end
+
     function subtractDarkChanged()
         % Move what is already on the chart to the new baseline, so the
         % trace does not step partway across the window, then re-fit the
@@ -3830,6 +4094,7 @@ function FLIMIR_DataAcq()
         end
         app.chartDarkOffset = newOffset;
         updateIntensityLabel();
+        updateRecentReadouts([]);
         redrawChart();
         resetChartRange();
         refreshSettingsSummary();

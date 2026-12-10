@@ -150,6 +150,22 @@ check(all(ismembertol(shown, logI, 1e-9, 'DataScale', 1)), ...
 subDark.Value = true;
 subDark.ValueChangedFcn(subDark, []);
 
+%% 100 ms readouts
+fprintf('\n===== 100 ms READOUTS =====\n');
+ltBox = findall(fig, 'Type', 'uieditfield', '-function', @(h) startsWith(h.Tooltip, 'Lifetime estimated'));
+inBox = findall(fig, 'Type', 'uieditfield', '-function', @(h) startsWith(h.Tooltip, 'Mean of ai4'));
+check(isscalar(ltBox) && isscalar(inBox), '100 ms lifetime and intensity boxes present');
+ltShown = sscanf(ltBox.Value, '%f');
+inShown = sscanf(inBox.Value, '%f');
+fprintf('  shown: "%s", "%s"\n', ltBox.Value, inBox.Value);
+check(isscalar(ltShown) && ltShown > 1.9 && ltShown < 3.1, '  lifetime readout in the 2-3 ns range');
+lastI = logI(end) - dk;      % 100 ms = the last 0.1 s block at these settings
+check(isscalar(inShown) && abs(inShown / 1000 - lastI) < 1e-4, ...
+    '  intensity readout = last 100 ms mean minus dark');
+tripLbl = findall(fig, 'Type', 'uilabel', '-function', @(h) startsWith(h.Text, 'PMT'));
+check(isscalar(tripLbl) && ~tripLbl.Visible && ~btn('Reset PMT').Visible, ...
+    'PMT trip flag and Reset hidden with no Thorlabs PMT selected');
+
 %% Changing the detector must not lock out the calibration buttons
 fprintf('\n===== DETECTOR CHANGE =====\n');
 det = findall(fig, 'Type', 'uidropdown', '-function', ...

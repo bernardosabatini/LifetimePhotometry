@@ -61,6 +61,15 @@ classdef ThorlabsPMT < handle
         DidEnable = false  % has this session ever commanded the HV on
         SdkDir    = 'C:\Program Files\Thorlabs\PMT2100 4.0\bin\x64'
         SettingsFile = ''  % ThorPMT2100Settings.xml actually used
+        Busy      = false  % true while apply() is pushing settings
+    end
+
+    properties
+        % Output bandwidth staged with every power-up.  The SDK starts with
+        % this parameter at 0 (below its 250 kHz minimum), and the 50 MHz
+        % modulation has to get through, so the maximum is set explicitly
+        % rather than left to whatever the head or the SDK last held.
+        BandwidthHz = 80e6
     end
 
     properties (Constant, Access = private)
@@ -170,6 +179,9 @@ classdef ThorlabsPMT < handle
             if nargin >= 2 && ~isempty(gainPercent)
                 obj.stage(obj.GAIN_ID(obj.Slot), gainPercent);
             end
+            if ~isempty(obj.BandwidthHz)
+                obj.stage(obj.BANDWIDTH_ID(obj.Slot), obj.BandwidthHz);
+            end
             obj.stage(obj.ENABLE_ID(obj.Slot), 1);
             obj.DidEnable = true;
             obj.apply();
@@ -195,21 +207,50 @@ classdef ThorlabsPMT < handle
             %ISTRIPPED  Overcurrent protection status, where it can be read.
             %   [tf, known] = p.isTripped()
             %
-            %   known is false when the SDK will not report it, and tf is
-            %   then meaningless.  Check known before acting on tf.
+            %   known is false when the SDK will not report it (or a
+            %   settings change is being applied right now), and tf is
+            %   then false.  Check known before acting on tf.
             %
-            %   This matters here: on this unit GetParam on the SAFETY
-            %   parameter returns failure for every slot, populated or
-            %   not, while leaving a 1 in the output.  Reading that as a
-            %   trip is how an earlier version of this class talked itself
-            %   into aborting a perfectly healthy run.  GetParamInfo does
-            %   report the parameter as available and read-only, so the
-            %   SDK knows about it; it just will not hand over the value
-            %   outside whatever state makes it live.
+            %   POLARITY: the SAFETY parameter is 1 when the head is
+            %   healthy and 0 when the protection has tripped.  The name
+            %   suggests the opposite, but Thorlabs' own PMT2100_Control
+            %   reads it into a field it calls "Tripped", starting at 1,
+            %   and shows "TRIP" when that field is 0 (checked in its IL,
+            %   2026-12-10).  Head 00AH1994 reads 1 in every healthy state,
+            %   HV off and on, which agrees.  An earlier version of this
+            %   class took 1 as tripped.
+            %
+            %   An older head returned failure from GetParam here in every
+            %   state; that comes back as known = false.
             obj.assertOpen();
+            tf = false;
+            known = false;
+            if obj.Busy
+                return;     % mid-apply: do not interleave SDK calls
+            end
             [ok, v] = Thorlabs.Pmt.GetParam(obj.SAFETY_ID(obj.Slot));
             known = ok ~= 0;
-            tf = known && v ~= 0;
+            tf = known && v == 0;        end
+
+        function resetTrip(obj, stayOn, gainPercent)
+            %RESETTRIP  Clear a tripped overcurrent protection.
+            %   p.resetTrip(stayOn, gainPercent)
+            %
+            %   Does what the Reset button in Thorlabs' GUI does: enable
+            %   off, then on.  With stayOn false the head is left off
+            %   afterwards, for a reset outside a run.  Remove the light
+            %   that caused the trip first or it will trip again.
+            if nargin < 2 || isempty(stayOn)
+                stayOn = false;
+            end
+            obj.powerOff();
+            if nargin < 3
+                gainPercent = [];
+            end
+            obj.powerOn(gainPercent);
+            if ~stayOn
+                obj.powerOff();
+            end
         end
 
         function v = gain(obj)
@@ -292,6 +333,10 @@ classdef ThorlabsPMT < handle
             % Push everything staged so far to the hardware.  Nothing a
             % caller does takes effect until this runs.
             obj.assertOpen();
+            % The status poll below pauses, which lets MATLAB timers run;
+            % Busy keeps a trip poll from calling into the SDK mid-apply
+            obj.Busy = true;
+            notBusy = onCleanup(@() obj.clearBusy());
             obj.call(@Thorlabs.Pmt.PreflightPosition, 'PreflightPosition');
             obj.call(@Thorlabs.Pmt.SetupPosition,     'SetupPosition');
             obj.call(@Thorlabs.Pmt.StartPosition,     'StartPosition');
@@ -312,6 +357,10 @@ classdef ThorlabsPMT < handle
                 pause(0.01);
             end
             obj.call(@Thorlabs.Pmt.PostflightPosition, 'PostflightPosition');
+        end
+
+        function clearBusy(obj)
+            obj.Busy = false;
         end
 
         function call(~, fcn, name)

@@ -137,6 +137,26 @@ value over the 0 V baseline.
    **Warning:** on the rig PC `FLIMIR_default_settings.json` is overwritten by
    the app (NI backend, Dev1). Tests must force the simulated backend; never
    commit that file's local changes or users' own settings files.
+4. **100 ms readouts, PMT trip flag/reset, PMT fixes** (2026-12-10). Run panel
+   "Last 100 ms average" boxes (`updateRecentReadouts`): `app.recentRaw` holds
+   the last 100 ms of ai0-ai4 across blocks; lifetime is `calculate_tau_s_g`
+   on that window, intensity its ai4 mean minus `displayDarkOffset`.
+   Thorlabs PMT (head 00AH1994, tested for real with the shutter closed):
+   - SAFETY (713) is 1 = healthy, 0 = tripped (from PMT2100_Control's IL:
+     shows "TRIP" when the value is 0). `isTripped` had it backwards.
+   - Reset = enable off then on (`resetTrip`), as the vendor GUI does.
+   - `powerOn` stages bandwidth 80 MHz (full; SDK starts it at 0).
+   - Run panel row 7: "PMT: OK/TRIPPED" + Reset PMT, polled each 1 s by a
+     timer while the head is open; collapsed unless the detector is the
+     Thorlabs PMT. `ThorlabsPMT.Busy` stops a poll landing mid-apply.
+   - Ticking Link with Detector = None now selects the PMT (it used to do
+     nothing silently - the likely "auto control doesn't work").
+   - The MATLAB saved path on the rig PC includes the old clone at
+     Documents\GitHub\LifetimePhotometry (root and pmt). The app never added
+     its own pmt folder, so it used the old ThorlabsPMT. It now addpaths its
+     own folder and pmt at startup.
+   - Head sanity checks: offset param 751 = +0.1 V moves ai4 1.41 -> 10.4 V,
+     so commands reach the head; HV 0-50% shuttered moves ai4 only ~2 mV.
 
 ## Not done / not verified
 - Neither change has been through a full simulated sweep or acquisition. Verified
